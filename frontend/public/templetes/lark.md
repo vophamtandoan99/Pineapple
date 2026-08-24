@@ -2,9 +2,9 @@
 
 ```
 | Status | Start date | End date | OT | Note | Type | Task ID | Task Name | Task Link |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| <status> | <start date> | <end date> | <ot> | <note> | <type> | <taskid>  | <task name> | <task link> |
-...
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| Active | 2026-08-24 | | | | Task | 8241 | Canvas Layout Rules cho Paste - Edge cases & metadata (FE) | https://tfs.tmtco.dev/TMTAICollection/Team_AI/_workitems/edit/8241 |
+| Active | 2026-08-24 | | | | Task | 8243 | Canvas Layout Rules cho Duplicate - Logic (FE) | https://tfs.tmtco.dev/TMTAICollection/Team_AI/_workitems/edit/8243 |
 ```
 
 ## Quy ước

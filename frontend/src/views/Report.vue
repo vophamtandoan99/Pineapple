@@ -59,6 +59,20 @@ const previewTab = ref(0);
 const resultDialog = ref(false);
 const resultTab = ref(0);
 const taskBase = ref("");
+const nextDate = ref(null);
+const lastAutoNext = ref(null);
+
+const nextWorkingISO = (baseDate) => {
+  const nd = new Date(baseDate);
+  nd.setDate(nd.getDate() + 1);
+  const wd = nd.getDay();
+  if (wd === 6) nd.setDate(nd.getDate() + 2);
+  else if (wd === 0) nd.setDate(nd.getDate() + 1);
+  const y = nd.getFullYear();
+  const m = String(nd.getMonth() + 1).padStart(2, "0");
+  const d = String(nd.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+};
 
 // ---------- style giống dashboard ----------
 const typeColors = {
@@ -196,6 +210,21 @@ onMounted(() => {
   reportDate.value = new Date();
   loadItems();
   window.addEventListener("settings-updated", onSettingsUpdated);
+});
+// set default nextDate on mount (next working day) and update when reportDate changes
+onMounted(() => {
+  const iso = nextWorkingISO(reportDate.value);
+  lastAutoNext.value = iso;
+  nextDate.value = new Date(iso);
+});
+
+watch(reportDate, (nv, ov) => {
+  const newIso = nextWorkingISO(nv);
+  const curIso = nextDate.value ? `${nextDate.value.getFullYear()}-${String(nextDate.value.getMonth()+1).padStart(2,'0')}-${String(nextDate.value.getDate()).padStart(2,'0')}` : null;
+  if (!curIso || curIso === lastAutoNext.value) {
+    lastAutoNext.value = newIso;
+    nextDate.value = new Date(newIso);
+  }
 });
 onBeforeUnmount(() => {
   window.removeEventListener("settings-updated", onSettingsUpdated);
@@ -367,7 +396,11 @@ watch(prFilter, loadPrItemsByPrs);
 const rows = ref(10);
 const onPage = (e) => (rows.value = e.rows);
 function toggle(id, group) {
-  picked[group].has(id) ? picked[group].delete(id) : picked[group].add(id);
+  // Replace Set to ensure Vue reactivity picks up the change
+  const s = new Set(picked[group]);
+  if (s.has(id)) s.delete(id);
+  else s.add(id);
+  picked[group] = s;
 }
 // checkbox header: tất cả item đang lọc đã được chọn ở nhóm đó chưa
 const allPicked = (group) =>
@@ -376,13 +409,15 @@ const allPicked = (group) =>
 function toggleAll(group) {
   const vis = visibleItems.value.map((i) => i.id);
   const allOn = allPicked(group);
-  vis.forEach((id) =>
-    allOn ? picked[group].delete(id) : picked[group].add(id),
-  );
+  const s = new Set(picked[group]);
+  if (allOn) {
+    vis.forEach((id) => s.delete(id));
+  } else {
+    vis.forEach((id) => s.add(id));
+  }
+  picked[group] = s;
 }
 function clearPick() {
-  picked.today.clear();
-  picked.next.clear();
   // clear toàn bộ filter: date PR, số PR, search, các MultiSelect
   prRange.value = null; // watch sẽ reset prIds/prCount
   prFilter.value = []; // watch sẽ reset prIdsByPr
@@ -453,11 +488,30 @@ const larkMd = computed(() => {
     "| Status | Start date | End date | OT | Note | Type | Task ID | Task Name | Task Link |",
     "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
   ];
+  const nextIds = new Set(nextItems.value.map((i) => i.id));
+  // compute base date for 'next' items: user-chosen `nextDate` or auto next working day
+  let nextBase = null;
+  if (nextDate.value) {
+    nextBase = toISODate(nextDate.value);
+  } else {
+    const nd = new Date(reportDate.value);
+    nd.setDate(nd.getDate() + 1);
+    const wd = nd.getDay();
+    if (wd === 6) nd.setDate(nd.getDate() + 2);
+    else if (wd === 0) nd.setDate(nd.getDate() + 1);
+    nextBase = toISODate(nd);
+  }
+
   for (const it of merged) {
     const link = taskBase.value ? `${taskBase.value}${it.id}` : `${it.id}`;
     // có ngày vào trạng thái (rules cấu hình) thì dùng, không thì fallback
     // (stateDates/endDates đã là yyyy-mm-dd nên giữ nguyên)
-    const start = stateDates.value[it.id] || dateStr;
+    let start = stateDates.value[it.id] || dateStr;
+    // nếu là công việc "ngày tiếp theo" và không có stateDates,
+    // đặt start = `nextBase` (user chọn hoặc auto next working day)
+    if (!stateDates.value[it.id] && nextIds.has(it.id)) {
+      start = nextBase;
+    }
     const end = endDates.value[it.id] || "";
     lines.push(
       `| ${escapeMd(it.state)} | ${start} | ${end} |  |  | ${escapeMd(it.type)} | ${
@@ -535,6 +589,9 @@ const resetTab = () => (dirty[previewTab.value] = false);
 // reset cả 3 tab + clear chọn item bên table
 const resetAll = () => {
   [0, 1, 2].forEach((t) => (dirty[t] = false));
+  // clear selected items so preview returns to default
+  picked.today = new Set();
+  picked.next = new Set();
   clearPick();
 };
 
@@ -698,7 +755,7 @@ async function copyText(text) {
           </ClearableMultiSelect>
         </div>
         <!-- Ngày tạo PR + Item theo PR luôn cùng 1 dòng -->
-        <div class="flex gap-2 mb-2 flex-nowrap">
+        <div class="flex flex-1 gap-2 mb-3 flex-nowrap">
           <Calendar
             v-model="prRange"
             selectionMode="range"
@@ -748,7 +805,7 @@ async function copyText(text) {
             filterPlaceholder="Tìm PR..."
             scrollHeight="12rem"
             appendTo="self"
-            class="flex-1 min-w-0"
+            class="flex-1 min-w-0 h-full"
             panelClass="pr-select-panel"
             @show="onPrPanelShow"
             @hide="prPanelOpen = false">
@@ -937,11 +994,19 @@ async function copyText(text) {
       <div class="card">
         <h5 class="m-0 mb-4">Xem trước report</h5>
         <div class="flex flex-wrap gap-3 align-items-center mb-4">
-          <Calendar
-            v-model="reportDate"
-            dateFormat="dd/mm/yy"
-            :showIcon="true"
-            class="flex-1" />
+          <div class="flex gap-2 w-full">
+            <Calendar
+              v-model="reportDate"
+              dateFormat="dd/mm/yy"
+              :showIcon="true"
+              class="flex-1 min-w-0" />
+            <Calendar
+              v-model="nextDate"
+              dateFormat="dd/mm/yy"
+              :showIcon="true"
+              placeholder="Ngày cho 'Công việc ngày tiếp theo'"
+              class="flex-1 min-w-0" />
+          </div>
           <Button
             label="Tạo report"
             icon="pi pi-file"

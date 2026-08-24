@@ -228,7 +228,12 @@ def render_chat(today_items, next_items, today):
 
 def render_lark(items, today, next_ids=None):
     today_str = today.strftime("%Y-%m-%d")
-    next_str = (today + datetime.timedelta(days=1)).strftime("%Y-%m-%d")
+    # next day by default, but if it falls on weekend (Sat/Sun) shift to next Monday
+    next_day = today + datetime.timedelta(days=1)
+    if next_day.weekday() >= 5:  # 5=Saturday, 6=Sunday
+        days_to_monday = 7 - next_day.weekday()
+        next_day = next_day + datetime.timedelta(days=days_to_monday)
+    next_str = next_day.strftime("%Y-%m-%d")
     next_ids = next_ids or set()
     lines = [
         "| Status | Start date | End date | OT | Note | Type | Task ID | Task Name | Task Link |",
