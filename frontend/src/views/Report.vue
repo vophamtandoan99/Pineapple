@@ -1,5 +1,13 @@
 <script setup>
-import { reactive, ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from "vue";
+import {
+  reactive,
+  ref,
+  computed,
+  watch,
+  onMounted,
+  onBeforeUnmount,
+  nextTick,
+} from "vue";
 import { FilterMatchMode } from "primevue/api";
 import { useRouter } from "vue-router";
 import { useToast } from "primevue/usetoast";
@@ -220,7 +228,11 @@ onMounted(() => {
 
 watch(reportDate, (nv, ov) => {
   const newIso = nextWorkingISO(nv);
-  const curIso = nextDate.value ? `${nextDate.value.getFullYear()}-${String(nextDate.value.getMonth()+1).padStart(2,'0')}-${String(nextDate.value.getDate()).padStart(2,'0')}` : null;
+  const curIso = nextDate.value
+    ? `${nextDate.value.getFullYear()}-${String(
+        nextDate.value.getMonth() + 1,
+      ).padStart(2, "0")}-${String(nextDate.value.getDate()).padStart(2, "0")}`
+    : null;
   if (!curIso || curIso === lastAutoNext.value) {
     lastAutoNext.value = newIso;
     nextDate.value = new Date(newIso);
@@ -309,7 +321,9 @@ async function loadPrPage() {
       params.set("from", toISODate(prRange.value[0]));
       params.set(
         "to",
-        prRange.value[1] ? toISODate(prRange.value[1]) : toISODate(prRange.value[0]),
+        prRange.value[1]
+          ? toISODate(prRange.value[1])
+          : toISODate(prRange.value[0]),
       );
     }
     const r = await apiFetch(`/api/prs?${params}`, { silent: true });
@@ -454,20 +468,26 @@ const nextItems = computed(() =>
 const chatMd = computed(() => {
   const dateStr = ddMMyyyy(reportDate.value);
   const who =
-    fullname.value ||
-    (fullnameFallbackUser.value ? user.value : "") ||
-    "...";
+    fullname.value || (fullnameFallbackUser.value ? user.value : "") || "...";
   const lines = [
     `*Báo cáo nhân sự* ${dateStr}`,
     `*Nhân sự:* ${who}`,
     "*Công việc:*",
   ];
   for (const it of todayItems.value)
-    lines.push(`- ${escapeMd(it.type)} ${it.id}: ${escapeMd(it.title)} (${it.percent ?? 100}%)`);
+    lines.push(
+      `- ${escapeMd(it.type)} ${it.id}: ${escapeMd(it.title)} (${
+        it.percent ?? 100
+      }%)`,
+    );
   if (!todayItems.value.length) lines.push("- ...");
   lines.push("*Công việc ngày tiếp theo:*");
   for (const it of nextItems.value)
-    lines.push(`- ${escapeMd(it.type)} ${it.id}: ${escapeMd(it.title)} (${it.percent ?? 100}%)`);
+    lines.push(
+      `- ${escapeMd(it.type)} ${it.id}: ${escapeMd(it.title)} (${
+        it.percent ?? 100
+      }%)`,
+    );
   if (!nextItems.value.length) lines.push("- ...");
   lines.push("*Vấn đề:*", "- None");
   return lines.join("\n");
@@ -514,9 +534,9 @@ const larkMd = computed(() => {
     }
     const end = endDates.value[it.id] || "";
     lines.push(
-      `| ${escapeMd(it.state)} | ${start} | ${end} |  |  | ${escapeMd(it.type)} | ${
-        it.id
-      } | ${escapeMd(it.title)} | ${link} |`,
+      `| ${escapeMd(it.state)} | ${start} | ${end} |  | - | ${escapeMd(
+        it.type,
+      )} | ${it.id} | ${escapeMd(it.title)} | ${link} |`,
     );
   }
   return lines.join("\n");
@@ -695,7 +715,8 @@ async function copyText(text) {
             placeholder="State"
             :filter="true"
             class="flex-1 min-w-0"
-            panelClass="report-filter-panel">
+            panelClass="report-filter-panel"
+          >
             <template #option="s">
               <span
                 class="filter-option"
@@ -712,7 +733,8 @@ async function copyText(text) {
             placeholder="Sprint"
             :filter="true"
             class="flex-1 min-w-0"
-            panelClass="report-filter-panel">
+            panelClass="report-filter-panel"
+          >
             <template #option="s">
               <span
                 class="filter-option"
@@ -727,7 +749,8 @@ async function copyText(text) {
             placeholder="Type"
             :filter="true"
             class="flex-1 min-w-0"
-            panelClass="report-filter-panel">
+            panelClass="report-filter-panel"
+          >
             <template #option="s">
               <span
                 class="filter-option"
@@ -744,7 +767,8 @@ async function copyText(text) {
             placeholder="Parent"
             :filter="true"
             class="flex-1 min-w-0"
-            panelClass="report-filter-panel">
+            panelClass="report-filter-panel"
+          >
             <template #option="s">
               <span
                 class="filter-option"
@@ -765,7 +789,8 @@ async function copyText(text) {
             :manualInput="false"
             placeholder="Ngày tạo PR"
             dateFormat="dd/mm/yy"
-            class="pr-range-cal flex-1">
+            class="pr-range-cal flex-1"
+          >
             <!-- cụm icon bên phải field: ✕ xóa range + chip số PR + branch/spinner.
                  Đặt chung 1 flex để tự xếp cạnh nhau, không overlap khi chip rộng -->
             <template #inputicon="slotProps">
@@ -773,7 +798,8 @@ async function copyText(text) {
                 <i
                   v-if="prActive && !prLoading"
                   class="pi pi-times pr-clear-date-icon"
-                  @click.stop="prRange = null"></i>
+                  @click.stop="prRange = null"
+                ></i>
                 <span
                   v-if="prActive && !prLoading"
                   class="pr-count-icon"
@@ -783,13 +809,15 @@ async function copyText(text) {
                 <i
                   v-if="prLoading"
                   class="pi pi-spin pi-spinner pr-spinner-icon"
-                  @click="slotProps.clickCallback"></i>
+                  @click="slotProps.clickCallback"
+                ></i>
                 <img
                   v-else
                   src="/icons/code-branch-icon.svg"
                   alt=""
                   class="pr-branch-icon"
-                  @click="slotProps.clickCallback" />
+                  @click="slotProps.clickCallback"
+                />
               </span>
             </template>
           </Calendar>
@@ -808,7 +836,8 @@ async function copyText(text) {
             class="flex-1 min-w-0 h-full"
             panelClass="pr-select-panel"
             @show="onPrPanelShow"
-            @hide="prPanelOpen = false">
+            @hide="prPanelOpen = false"
+          >
             <template #option="s">
               <span
                 class="filter-option"
@@ -825,13 +854,15 @@ async function copyText(text) {
             <InputText
               v-model="search"
               placeholder="Tìm theo ID hoặc tiêu đề..."
-              class="w-full" />
+              class="w-full"
+            />
           </IconField>
           <Button
             label="Reset filter"
             :icon="filterActive ? 'pi pi-filter' : 'pi pi-filter-slash'"
             class="p-button-outlined p-button-danger p-button-sm flex-shrink-0"
-            @click="clearPick" />
+            @click="clearPick"
+          />
         </div>
         <DataTable
           :value="groupedItems"
@@ -848,13 +879,16 @@ async function copyText(text) {
           responsiveLayout="scroll"
           :rowClass="rowClass"
           currentPageReportTemplate="Hiện {first}-{last} / {totalRecords}"
-          paginatorTemplate="FirstPageLink PrevPageLink PageLinks NextPageLink LastPageLink RowsPerPageDropdown CurrentPageReport">
+          paginatorTemplate="FirstPageLink PrevPageLink PageLinks NextPageLink LastPageLink RowsPerPageDropdown CurrentPageReport"
+        >
           <template #empty>
             <div
-              class="flex min-h-52 flex-column align-items-center justify-content-center py-5 text-500">
+              class="flex min-h-52 flex-column align-items-center justify-content-center py-5 text-500"
+            >
               <i
                 v-if="!loadingItems && !prLoading"
-                class="pi pi-inbox text-4xl mb-2"></i>
+                class="pi pi-inbox text-4xl mb-2"
+              ></i>
               <span v-if="!loadingItems && !prLoading">Không có dữ liệu</span>
             </div>
           </template>
@@ -868,7 +902,8 @@ async function copyText(text) {
             header="ID"
             :sortable="true"
             style="width: 5rem"
-            frozen>
+            frozen
+          >
             <template #body="slotProps">
               <a
                 :href="taskBase + slotProps.data.id"
@@ -886,7 +921,8 @@ async function copyText(text) {
             :sortable="true"
             :filter="true"
             filterField="titleWithType"
-            style="width: 40%">
+            style="width: 40%"
+          >
             <template #body="slotProps">
               <div class="flex align-items-center" style="column-gap: 0.5rem">
                 <span
@@ -904,11 +940,13 @@ async function copyText(text) {
               </div>
               <div
                 class="flex align-items-center flex-wrap mt-1"
-                style="column-gap: 0.5rem">
+                style="column-gap: 0.5rem"
+              >
                 <ProgressBar
                   :value="progressOf(slotProps.data)"
                   :showValue="false"
-                  style="height: 4px; width: 8rem" />
+                  style="height: 4px; width: 8rem"
+                />
                 <span class="italic text-500 text-sm w-2rem"
                   >{{ progressOf(slotProps.data) }}%</span
                 >
@@ -919,7 +957,8 @@ async function copyText(text) {
                 v-model="filterModel.value"
                 @keydown.enter="filterCallback()"
                 class="p-column-filter"
-                placeholder="Loại hoặc tiêu đề" />
+                placeholder="Loại hoặc tiêu đề"
+              />
             </template>
           </Column>
           <Column
@@ -929,7 +968,8 @@ async function copyText(text) {
             :filter="true"
             :showFilterMatchModes="false"
             :filterMenuStyle="{ width: '14rem' }"
-            style="min-width: 15rem">
+            style="min-width: 15rem"
+          >
             <template #body="slotProps">
               <Tag
                 :value="slotProps.data.state"
@@ -939,7 +979,8 @@ async function copyText(text) {
                     background: '#b2b2b2',
                     color: '#1f2937',
                   }
-                " />
+                "
+              />
             </template>
             <template #filter="{ filterModel }">
               <MultiSelect
@@ -948,7 +989,8 @@ async function copyText(text) {
                 placeholder="Chọn trạng thái"
                 class="p-column-filter"
                 :showClear="true"
-                :maxSelectedLabels="4" />
+                :maxSelectedLabels="4"
+              />
             </template>
           </Column>
           <Column style="min-width: 5rem" frozen alignFrozen="right">
@@ -956,7 +998,8 @@ async function copyText(text) {
               <Checkbox
                 :modelValue="allPicked('next')"
                 binary
-                @update:modelValue="toggleAll('next')" />
+                @update:modelValue="toggleAll('next')"
+              />
               <span class="ml-2">Mới</span>
             </template>
             <template #body="slotProps">
@@ -964,7 +1007,8 @@ async function copyText(text) {
                 <Checkbox
                   :modelValue="picked.next.has(slotProps.data.id)"
                   binary
-                  @update:modelValue="toggle(slotProps.data.id, 'next')" />
+                  @update:modelValue="toggle(slotProps.data.id, 'next')"
+                />
               </div>
             </template>
           </Column>
@@ -973,7 +1017,8 @@ async function copyText(text) {
               <Checkbox
                 :modelValue="allPicked('today')"
                 binary
-                @update:modelValue="toggleAll('today')" />
+                @update:modelValue="toggleAll('today')"
+              />
               <span class="ml-2">Cũ</span>
             </template>
             <template #body="slotProps">
@@ -981,7 +1026,8 @@ async function copyText(text) {
                 <Checkbox
                   :modelValue="picked.today.has(slotProps.data.id)"
                   binary
-                  @update:modelValue="toggle(slotProps.data.id, 'today')" />
+                  @update:modelValue="toggle(slotProps.data.id, 'today')"
+                />
               </div>
             </template>
           </Column>
@@ -999,19 +1045,22 @@ async function copyText(text) {
               v-model="reportDate"
               dateFormat="dd/mm/yy"
               :showIcon="true"
-              class="flex-1 min-w-0" />
+              class="flex-1 min-w-0"
+            />
             <Calendar
               v-model="nextDate"
               dateFormat="dd/mm/yy"
               :showIcon="true"
               placeholder="Ngày cho 'Công việc ngày tiếp theo'"
-              class="flex-1 min-w-0" />
+              class="flex-1 min-w-0"
+            />
           </div>
           <Button
             label="Tạo report"
             icon="pi pi-file"
             @click="makeReport"
-            class="make-report-btn flex-none" />
+            class="make-report-btn flex-none"
+          />
         </div>
 
         <div class="relative">
@@ -1024,18 +1073,21 @@ async function copyText(text) {
                     class="p-button-text p-button-sm"
                     aria-label="Reset về nội dung tự động"
                     :disabled="!dirty[previewTab]"
-                    @click="resetTab" />
+                    @click="resetTab"
+                  />
                   <Button
                     icon="pi pi-copy"
                     class="p-button-text p-button-sm"
                     aria-label="Copy"
-                    @click="copyText(tabText)" />
+                    @click="copyText(tabText)"
+                  />
                 </div>
                 <textarea
                   v-model="tabText"
                   class="preview-input"
                   wrap="off"
-                  spellcheck="false"></textarea>
+                  spellcheck="false"
+                ></textarea>
               </div>
             </TabPanel>
             <TabPanel header="Lark">
@@ -1046,18 +1098,21 @@ async function copyText(text) {
                     class="p-button-text p-button-sm"
                     aria-label="Reset về nội dung tự động"
                     :disabled="!dirty[previewTab]"
-                    @click="resetTab" />
+                    @click="resetTab"
+                  />
                   <Button
                     icon="pi pi-copy"
                     class="p-button-text p-button-sm"
                     aria-label="Copy"
-                    @click="copyText(tabText)" />
+                    @click="copyText(tabText)"
+                  />
                 </div>
                 <textarea
                   v-model="tabText"
                   class="preview-input"
                   wrap="off"
-                  spellcheck="false"></textarea>
+                  spellcheck="false"
+                ></textarea>
               </div>
             </TabPanel>
             <TabPanel header="Full">
@@ -1068,18 +1123,21 @@ async function copyText(text) {
                     class="p-button-text p-button-sm"
                     aria-label="Reset về nội dung tự động"
                     :disabled="!dirty[previewTab]"
-                    @click="resetTab" />
+                    @click="resetTab"
+                  />
                   <Button
                     icon="pi pi-copy"
                     class="p-button-text p-button-sm"
                     aria-label="Copy"
-                    @click="copyText(tabText)" />
+                    @click="copyText(tabText)"
+                  />
                 </div>
                 <textarea
                   v-model="tabText"
                   class="preview-input"
                   wrap="off"
-                  spellcheck="false"></textarea>
+                  spellcheck="false"
+                ></textarea>
               </div>
             </TabPanel>
           </TabView>
@@ -1087,7 +1145,8 @@ async function copyText(text) {
             icon="pi pi-refresh"
             class="p-button-outlined p-button-sm reset-all-btn"
             v-tooltip.bottom="'Reset preview cả 3 tab'"
-            @click="resetAll" />
+            @click="resetAll"
+          />
         </div>
       </div>
     </div>
@@ -1105,7 +1164,8 @@ async function copyText(text) {
         display: 'flex',
         overflow: 'hidden',
       }"
-      @show="reflowInkBar">
+      @show="reflowInkBar"
+    >
       <div class="relative">
         <TabView ref="resultTabView" v-model:activeIndex="resultTab">
           <TabPanel header="Full">
@@ -1113,7 +1173,8 @@ async function copyText(text) {
               <textarea
                 v-model="resultText"
                 class="report-pre"
-                spellcheck="false"></textarea>
+                spellcheck="false"
+              ></textarea>
             </div>
           </TabPanel>
           <TabPanel header="Chat">
@@ -1121,7 +1182,8 @@ async function copyText(text) {
               <textarea
                 v-model="resultText"
                 class="report-pre"
-                spellcheck="false"></textarea>
+                spellcheck="false"
+              ></textarea>
             </div>
           </TabPanel>
           <TabPanel header="Lark">
@@ -1129,7 +1191,8 @@ async function copyText(text) {
               <textarea
                 v-model="resultText"
                 class="report-pre"
-                spellcheck="false"></textarea>
+                spellcheck="false"
+              ></textarea>
             </div>
           </TabPanel>
         </TabView>
@@ -1139,12 +1202,14 @@ async function copyText(text) {
             label="Copy"
             icon="pi pi-copy"
             class="p-button-outlined p-button-sm"
-            @click="copyText(resultText)" />
+            @click="copyText(resultText)"
+          />
           <Button
             :label="`Tải file (${reportFileName()})`"
             icon="pi pi-download"
             class="p-button-sm"
-            @click="downloadReport" />
+            @click="downloadReport"
+          />
         </div>
       </div>
     </Dialog>

@@ -246,7 +246,7 @@ def render_lark(items, today, next_ids=None):
         # ghi ngày mai để Lark không trùng hàng với today_items.
         start = next_str if it["id"] in next_ids else today_str
         lines.append(
-            f"| {cell(f.get('System.State'))} | {start} |  |  |  "
+            f"| {cell(f.get('System.State'))} | {start} |  |  | - "
             f"| {cell(f.get('System.WorkItemType'))} | {it['id']} "
             f"| {cell(f.get('System.Title'))} | {base}{it['id']} |"
         )

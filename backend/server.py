@@ -846,7 +846,7 @@ def render_lark(items, report_date, collection, project, next_ids=None, start_da
             start = next_str if it["id"] in next_ids else today_str
         end = end_dates.get(it["id"]) or ""
         lines.append(
-            f"| {cell(f.get('System.State'))} | {start} | {end} |  |  "
+            f"| {cell(f.get('System.State'))} | {start} | {end} |  | - "
             f"| {cell(f.get('System.WorkItemType'))} | {it['id']} "
             f"| {cell(f.get('System.Title'))} | {base}{it['id']} |"
         )
