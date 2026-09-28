@@ -30,6 +30,15 @@ const filterState = ref([]);
 const filterIteration = ref([]);
 const filterType = ref([]);
 const filterParent = ref([]);
+// filter ngày thay đổi: chỉ hiện item có System.ChangedDate đúng ngày chọn
+// (theo giờ local). null = bỏ lọc. Default = hôm nay.
+const changeDate = ref(new Date());
+// Cài đặt "Chỉ tính item do mình chuyển state": bật thì filter trên tính theo
+// revision chuyển state của chính acc đang login (server quét revisions TFS),
+// tắt thì so thẳng System.ChangedDate. Giá trị đọc từ /api/items.
+const changeFilterMine = ref(true);
+const myChangedIds = ref(new Set());
+const myIdsLoading = ref(false);
 // filter PR: chỉ hiện item liên kết với pull request trong khoảng ngày chọn
 // (Calendar range: mảng 1 hoặc 2 Date). Bỏ chọn = hết filter.
 const prRange = ref(null);
@@ -48,10 +57,15 @@ const prListBound = ref(false);
 const prLoading = ref(false);
 const prActive = computed(() => !!(prRange.value && prRange.value[0]));
 const prNumberActive = computed(() => prFilter.value.length > 0);
-// có filter nào đang bật (search / ngày PR / số PR / 4 MultiSelect) — đổi icon nút reset
+const changeISO = computed(() =>
+  changeDate.value ? toISODate(changeDate.value) : "",
+);
+// có filter nào đang bật (search / ngày thay đổi / ngày PR / số PR / 4 MultiSelect)
+// — đổi icon nút reset
 const filterActive = computed(
   () =>
     !!search.value.trim() ||
+    !!changeDate.value ||
     prActive.value ||
     prNumberActive.value ||
     filterState.value.length > 0 ||
@@ -121,6 +135,43 @@ const iterationOptions = computed(() =>
     .reverse()
     .map((it) => ({ label: sprintLabel(it), value: it })),
 );
+// sprint của project kèm ngày start/finish (từ /api/iterations) — dùng để
+// chọn mặc định filter Sprint = sprint đang chứa hôm nay
+const iterations = ref([]);
+const sprintDefaultApplied = ref(false);
+const applyCurrentSprint = () => {
+  if (sprintDefaultApplied.value || filterIteration.value.length) return;
+  const today = toISODate(new Date());
+  const cur = iterations.value.find(
+    (s) =>
+      s.startDate &&
+      s.finishDate &&
+      String(s.startDate).slice(0, 10) <= today &&
+      today <= String(s.finishDate).slice(0, 10),
+  );
+  if (!cur) return;
+  const opts = iterationOptions.value.map((o) => o.value);
+  // khớp path tuyệt đối trước, không có thì khớp theo tên sprint (segment cuối)
+  const name = (cur.path || "").split("\\").pop();
+  const match =
+    opts.find((v) => v === cur.path) ||
+    opts.find((v) => (v || "").split("\\").pop() === name);
+  if (!match) return;
+  filterIteration.value = [match];
+  sprintDefaultApplied.value = true;
+};
+const loadIterations = async () => {
+  try {
+    const r = await apiFetch("/api/iterations", { silent: true });
+    if (r.status === 401) return;
+    const j = await r.json();
+    if (j.error) return;
+    iterations.value = j.iterations || [];
+    applyCurrentSprint();
+  } catch {
+    // không có /api/iterations thì bỏ qua — filter Sprint để trống như cũ
+  }
+};
 // bỏ dấu tiếng Việt: nhập không dấu vẫn match tiêu đề có dấu (và ngược lại)
 const noAccent = (s) =>
   String(s || "")
@@ -141,6 +192,10 @@ const visibleItems = computed(() => {
       (!fit.length || fit.includes(it.iteration)) &&
       (!ft.length || ft.includes(it.type)) &&
       (!fp.length || fp.includes(it.parent)) &&
+      (!changeISO.value ||
+        (changeFilterMine.value
+          ? myChangedIds.value.has(it.id)
+          : localDateOf(it.changed) === changeISO.value)) &&
       (!prActive.value || prIds.value.has(it.id)) &&
       (!prNumberActive.value || prIdsByPr.value.has(it.id)) &&
       (!q ||
@@ -196,6 +251,8 @@ const loadItems = async () => {
       fullname.value = j.fullname;
     }
     fullnameFallbackUser.value = j.fullnameFallbackUser !== false;
+    changeFilterMine.value = j.changeFilterMine !== false;
+    applyCurrentSprint();
   } catch (e) {
     toast.add({
       severity: "error",
@@ -217,6 +274,7 @@ const onSettingsUpdated = () => {
 onMounted(() => {
   reportDate.value = new Date();
   loadItems();
+  loadIterations();
   window.addEventListener("settings-updated", onSettingsUpdated);
 });
 // set default nextDate on mount (next working day) and update when reportDate changes
@@ -249,6 +307,8 @@ const toISODate = (d) => {
   const day = String(d.getDate()).padStart(2, "0");
   return `${y}-${m}-${day}`;
 };
+// System.ChangedDate TFS là UTC — quy về ngày local rồi mới so với ngày đang chọn
+const localDateOf = (iso) => (iso ? toISODate(new Date(iso)) : "");
 async function loadPrItems() {
   if (!prActive.value) {
     prIds.value = new Set();
@@ -292,6 +352,66 @@ watch(prRange, () => {
   prListDone.value = false;
   if (prPanelOpen.value) loadPrPage();
 });
+
+// ---------- item do MÌNH chuyển state trong ngày đang lọc ----------
+// Bật "Chỉ tính item do mình chuyển state" (Cài đặt) thì filter ngày thay đổi
+// phải hỏi server: item nào có revision đổi state do chính mình trong ngày đó.
+// Chỉ gửi item đã thay đổi kể từ ngày chọn — item không đổi gì từ đó thì chắc
+// chắn không có revision trong ngày, khỏi tốn call.
+const scanIds = computed(() => {
+  if (!changeFilterMine.value || !changeISO.value) return [];
+  return items.value
+    .filter((it) => localDateOf(it.changed) >= changeISO.value)
+    .map((it) => it.id);
+});
+let myChangedTimer = null;
+// đổi ngày liên tục: request cũ về sau request mới vẫn ghi kết quả —
+// đánh số mỗi lần gọi, response không khớp số hiện tại thì bỏ
+let myChangedSeq = 0;
+const loadMyChanged = () => {
+  clearTimeout(myChangedTimer);
+  const seq = ++myChangedSeq;
+  if (!changeFilterMine.value || !changeISO.value) {
+    myChangedIds.value = new Set();
+    myIdsLoading.value = false;
+    return;
+  }
+  const ids = scanIds.value;
+  if (!ids.length) {
+    myChangedIds.value = new Set();
+    return;
+  }
+  myIdsLoading.value = true;
+  myChangedTimer = setTimeout(async () => {
+    try {
+      const r = await apiFetch(
+        `/api/my-change-dates?date=${changeISO.value}&ids=${ids.join(",")}`,
+        { silent: true },
+      );
+      if (seq !== myChangedSeq) return;
+      if (r.status === 401) {
+        sessionExpired(toast, router);
+        return;
+      }
+      const j = await r.json();
+      if (j.error) throw new Error(j.error);
+      myChangedIds.value = new Set(j.ids || []);
+    } catch (e) {
+      if (seq !== myChangedSeq) return;
+      toast.add({
+        severity: "error",
+        summary: "Lỗi tải item đổi state",
+        detail: e.message,
+        life: 4000,
+      });
+      myChangedIds.value = new Set();
+    } finally {
+      // response cũ không được tắt loading của request mới hơn
+      if (seq === myChangedSeq) myIdsLoading.value = false;
+    }
+  }, 300);
+};
+watch([changeFilterMine, changeISO, scanIds], loadMyChanged);
 
 // ---------- item theo PR: MultiSelect lazy-load + group theo ngày ----------
 // options giữ flat (append khi lazy load), group theo day khi render
@@ -432,7 +552,8 @@ function toggleAll(group) {
   picked[group] = s;
 }
 function clearPick() {
-  // clear toàn bộ filter: date PR, số PR, search, các MultiSelect
+  // clear toàn bộ filter: ngày thay đổi, date PR, số PR, search, các MultiSelect
+  changeDate.value = null;
   prRange.value = null; // watch sẽ reset prIds/prCount
   prFilter.value = []; // watch sẽ reset prIdsByPr
   search.value = "";
@@ -533,8 +654,10 @@ const larkMd = computed(() => {
       start = nextBase;
     }
     const end = endDates.value[it.id] || "";
+    // có end date thì cột Note để trống, không ghi placeholder "-"
+    const note = end ? "" : "-";
     lines.push(
-      `| ${escapeMd(it.state)} | ${start} | ${end} |  | - | ${escapeMd(
+      `| ${escapeMd(it.state)} | ${start} | ${end} |  | ${note} | ${escapeMd(
         it.type,
       )} | ${it.id} | ${escapeMd(it.title)} | ${link} |`,
     );
@@ -778,8 +901,31 @@ async function copyText(text) {
             </template>
           </ClearableMultiSelect>
         </div>
-        <!-- Ngày tạo PR + Item theo PR luôn cùng 1 dòng -->
+        <!-- Ngày thay đổi + Ngày tạo PR + Item theo PR luôn cùng 1 dòng -->
         <div class="flex flex-1 gap-2 mb-3 flex-nowrap">
+          <Calendar
+            v-model="changeDate"
+            showIcon
+            iconDisplay="input"
+            placeholder="Ngày thay đổi"
+            dateFormat="dd/mm/yy"
+            class="pr-range-cal flex-1"
+          >
+            <template #inputicon="slotProps">
+              <span class="pr-field-icons">
+                <i
+                  v-if="changeDate"
+                  class="pi pi-times pr-clear-date-icon"
+                  v-tooltip.bottom="'Bỏ lọc ngày thay đổi'"
+                  @click.stop="changeDate = null"
+                ></i>
+                <i
+                  class="pi pi-calendar pr-cal-icon"
+                  @click="slotProps.clickCallback"
+                ></i>
+              </span>
+            </template>
+          </Calendar>
           <Calendar
             v-model="prRange"
             selectionMode="range"
@@ -866,7 +1012,7 @@ async function copyText(text) {
         </div>
         <DataTable
           :value="groupedItems"
-          :loading="loadingItems || prLoading"
+          :loading="loadingItems || prLoading || myIdsLoading"
           :rows="rows"
           scrollable
           scrollHeight="47vh"
@@ -1286,6 +1432,13 @@ async function copyText(text) {
 }
 
 .pr-spinner-icon {
+  cursor: pointer;
+}
+
+/* icon calendar của ô "Ngày thay đổi" */
+.pr-cal-icon {
+  font-size: 1rem;
+  color: var(--text-color-secondary);
   cursor: pointer;
 }
 

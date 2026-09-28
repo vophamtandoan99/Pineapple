@@ -7,6 +7,7 @@ Report trả về trong JSON, không ghi disk.
 """
 
 import base64
+import concurrent.futures
 import datetime
 import hashlib
 import http.server
@@ -65,6 +66,9 @@ def load_config():
         out["percent_mode"] = "work"
     if not isinstance(out.get("fullname_fallback_user"), bool):
         out["fullname_fallback_user"] = True
+    # filter ngày thay đổi của report chỉ tính item do mình chuyển state?
+    if not isinstance(out.get("change_filter_mine"), bool):
+        out["change_filter_mine"] = True
     return out
 
 
@@ -351,6 +355,59 @@ def fetch_state_colors(creds, wtypes=("Epic", "User Story", "Task", "Bug")):
             if name and color:
                 colors.setdefault(name, "#" + color.lstrip("#").zfill(6))
     return colors
+
+
+def fetch_iterations(creds):
+    """Iteration (sprint) của project hiện tại kèm ngày start/finish từ
+    classification nodes: _apis/wit/classificationnodes/Iterations.
+    Trả list [{name, path, startDate, finishDate}]. `path` là path mà
+    System.IterationPath của work item dùng (đã bỏ segment gốc "Iteration")."""
+    collection = cur_collection(creds)
+    project = cur_project(creds)
+    last = ""
+    root = None
+    for ver in ("7.1", "6.0-preview.1", "5.0-preview.1", "4.1"):
+        ok, text = tfs_request(creds, api_url(
+            f"_apis/wit/classificationnodes/Iterations?$depth=10&api-version={ver}",
+            project=project, collection=collection))
+        if not ok:
+            last = text[:300]
+            continue
+        try:
+            root = json.loads(text)
+        except json.JSONDecodeError:
+            continue
+        break
+    if root is None:
+        raise RuntimeError(last or "TFS không trả được iterations")
+
+    root_path = (root.get("path") or "").strip("\\")
+    out = []
+
+    def rel_path(node_path, name, parent_rel):
+        # bỏ prefix root_path để khớp System.IterationPath, rồi ghép tên project
+        if node_path and root_path and node_path.startswith(root_path):
+            tail = node_path[len(root_path):].strip("\\")
+        else:
+            tail = f"{parent_rel}\\{name}".strip("\\") if parent_rel else ""
+        return f"{project}\\{tail}".strip("\\") if tail else project
+
+    def walk(node, parent_rel):
+        name = node.get("name", "")
+        path = rel_path(node.get("path") or "", name, parent_rel)
+        if parent_rel:  # bỏ node gốc (chính là root Iterations)
+            attrs = node.get("attributes") or {}
+            out.append({
+                "name": name,
+                "path": path,
+                "startDate": attrs.get("startDate"),
+                "finishDate": attrs.get("finishDate"),
+            })
+        for ch in node.get("children") or []:
+            walk(ch, path)
+
+    walk(root, "")
+    return out
 
 
 def fetch_items(creds):
@@ -679,6 +736,7 @@ def default_settings():
         "larkEndRules": _norm_rules(d.get("lark_end_rules")),
         "percentMode": d["percent_mode"],
         "fullnameFallbackUser": d["fullname_fallback_user"],
+        "changeFilterMine": d.get("change_filter_mine") is not False,
     }
 
 
@@ -756,6 +814,55 @@ def fetch_dates_for_rules(creds, ids, rules):
                 candidates.append(hits[-1] if r.get("pick") == "last" else hits[0])
         if candidates:
             out[wid] = min(candidates)[1]
+    return out
+
+
+def _state_changed_by_me_on(creds, wid, date_str):
+    """Item có revision CHUYỂN state do chính user đang login thực hiện đúng
+    ngày date_str (yyyy-mm-dd, giờ local server) hay không. Quét revisions
+    giống fetch_dates_for_rules nhưng không giới hạn state nào."""
+    collection = cur_collection(creds)
+    project = cur_project(creds)
+    ok, text = tfs_request(creds, api_url(f"_apis/wit/workitems/{wid}/revisions?api-version={API}",
+                                          project=project, collection=collection))
+    if not ok:
+        return False
+    try:
+        revs = json.loads(text).get("value", [])
+    except json.JSONDecodeError:
+        return False
+    prev = None
+    for rev in revs:  # revisions theo thứ tự thời gian
+        f = rev.get("fields") or {}
+        st = f.get("System.State")
+        # chỉ tính revision CHUYỂN sang state (prev khác state) — revision
+        # sửa field khác, state giữ nguyên, không tính
+        if st and st != prev and _changed_by_user(f.get("System.ChangedBy"), creds.get("user")):
+            if _local_date(f.get("System.ChangedDate")) == date_str:
+                return True
+        prev = st
+    return False
+
+
+def fetch_state_changes_by_me(creds, ids, date_str):
+    """Tập id item mà user đang login có chuyển state trong ngày date_str.
+
+    Mỗi item 1 call revisions nên chạy song song có giới hạn. Caller nên lọc
+    bớt id chưa thay đổi kể từ date_str trước khi gọi — item không đổi gì từ
+    đó thì chắc chắn không có revision trong ngày."""
+    if not ids:
+        return set()
+    out = set()
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+        futures = {pool.submit(_state_changed_by_me_on, creds, wid, date_str): wid for wid in ids}
+        for fut in concurrent.futures.as_completed(futures):
+            if fut.cancelled():
+                continue
+            try:
+                if fut.result():
+                    out.add(futures[fut])
+            except Exception as e:
+                print(f"[my-change-dates] item {futures[fut]}: {e}", file=sys.stderr)
     return out
 
 
@@ -845,8 +952,10 @@ def render_lark(items, report_date, collection, project, next_ids=None, start_da
         else:
             start = next_str if it["id"] in next_ids else today_str
         end = end_dates.get(it["id"]) or ""
+        # có end date thì cột Note để trống, không ghi placeholder "-"
+        note = "-" if not end else ""
         lines.append(
-            f"| {cell(f.get('System.State'))} | {start} | {end} |  | - "
+            f"| {cell(f.get('System.State'))} | {start} | {end} |  | {note} "
             f"| {cell(f.get('System.WorkItemType'))} | {it['id']} "
             f"| {cell(f.get('System.Title'))} | {base}{it['id']} |"
         )
@@ -949,6 +1058,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 "percentMode": CFG.get("percent_mode", "work"),
                 # report thiếu display name thì dùng username thay thế?
                 "fullnameFallbackUser": bool(CFG.get("fullname_fallback_user", True)),
+                # filter ngày thay đổi chỉ tính item do mình chuyển state?
+                "changeFilterMine": bool(CFG.get("change_filter_mine", True)),
                 # PAT không trả về client — chỉ báo có/không
                 "hasToken": bool((CFG.get("token") or "").strip()),
                 # trạng thái mặc định từ default.json — cho nút Reset
@@ -1027,6 +1138,37 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 "startDates": {str(k): v for k, v in start_d.items()},
                 "endDates": {str(k): v for k, v in end_d.items()},
             })
+        elif self.path.startswith("/api/my-change-dates"):
+            # Item user đang login CÓ chuyển state trong ngày `date`
+            # (yyyy-mm-dd, giờ local). Cài đặt "Chỉ tính item do mình chuyển
+            # state" bật thì report lọc ngày thay đổi theo kết quả này.
+            # ids = danh sách ứng viên (frontend lọc sẵn item chưa đổi từ date).
+            creds = self._session()
+            if not creds:
+                self._send({"error": "Chưa đăng nhập"}, 401)
+                return
+            if not cur_collection(creds) or not cur_project(creds):
+                self._send({"error": "Chưa chọn dự án"}, 400)
+                return
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            date_str = (qs.get("date") or [""])[0].strip()
+            try:
+                datetime.datetime.strptime(date_str, "%Y-%m-%d").date()
+            except ValueError:
+                self._send({"error": "Ngày không hợp lệ (yyyy-mm-dd)"}, 400)
+                return
+            raw = (qs.get("ids") or [""])[0]
+            try:
+                ids = [int(x) for x in raw.split(",") if x.strip()]
+            except ValueError:
+                self._send({"error": "ids không hợp lệ (danh sách số, phân tách dấu phẩy)"}, 400)
+                return
+            try:
+                out = fetch_state_changes_by_me(creds, ids, date_str)
+            except RuntimeError as e:
+                self._send({"error": str(e)}, 502)
+                return
+            self._send({"ids": sorted(out)})
         elif self.path.startswith("/api/prs"):
             # Danh sách PR cho MultiSelect "Item theo PR": phân trang skip/top
             creds = self._session()
@@ -1145,11 +1287,25 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     "fullname": creds.get("fullname") or CFG.get("fullname", ""),
                     # report thiếu display name thì dùng username thay thế?
                     "fullnameFallbackUser": bool(CFG.get("fullname_fallback_user", True)),
+                    # filter ngày thay đổi chỉ tính item do mình chuyển state?
+                    "changeFilterMine": bool(CFG.get("change_filter_mine", True)),
                     "collection": collection,
                     "project": project,
                     "taskBase": f"{CFG['server']}/{collection}/{project}/_workitems/edit/",
                     "stateColors": fetch_state_colors(creds),
                 })
+            except RuntimeError as e:
+                self._send({"error": str(e)}, 502)
+        elif self.path.startswith("/api/iterations"):
+            creds = self._session()
+            if not creds:
+                self._send({"error": "Chưa đăng nhập"}, 401)
+                return
+            if not cur_collection(creds) or not cur_project(creds):
+                self._send({"error": "Chưa chọn dự án"}, 400)
+                return
+            try:
+                self._send({"iterations": fetch_iterations(creds)})
             except RuntimeError as e:
                 self._send({"error": str(e)}, 502)
         else:
@@ -1237,6 +1393,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return
             # thiếu display name thì report dùng username thay thế?
             fallback_user = bool(body.get("fullnameFallbackUser", True))
+            # filter ngày thay đổi chỉ tính item do chính user chuyển state?
+            change_filter_mine = bool(body.get("changeFilterMine", True))
             fields = {
                 "server": server, "org": org, "fullname": fullname,
                 # có list rules thì xóa key cũ để không áp 2 lần; key global
@@ -1246,6 +1404,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 "lark_start_changed_by": None, "lark_end_changed_by": None,
                 "percent_mode": percent_mode,
                 "fullname_fallback_user": fallback_user,
+                "change_filter_mine": change_filter_mine,
             }
             if not update_config(fields):
                 self._send({"error": "Không ghi được file config"}, 500)

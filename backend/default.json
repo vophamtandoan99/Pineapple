@@ -18,5 +18,6 @@
     "scale": 15
   },
   "percent_mode": "work",
-  "fullname_fallback_user": true
+  "fullname_fallback_user": true,
+  "change_filter_mine": true
 }

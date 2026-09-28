@@ -47,7 +47,7 @@
     "ripple": true,
     "darkTheme": false,
     "inputStyle": "outlined",
-    "menuMode": "overlay",
+    "menuMode": "static",
     "theme": "aura-light-noir",
     "scale": 12
   },

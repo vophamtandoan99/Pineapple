@@ -29,7 +29,7 @@ const settingsLoading = ref(false);
 const settingsSaving = ref(false);
 // trạng thái mặc định từ default.json (backend kèm theo GET /api/settings)
 const settingsDefaults = ref(null);
-const settings = ref({ server: "", org: "", fullname: "", larkRules: [], larkEndRules: [], percentMode: "work", fullnameFallbackUser: true, hasToken: false });
+const settings = ref({ server: "", org: "", fullname: "", larkRules: [], larkEndRules: [], percentMode: "work", fullnameFallbackUser: true, changeFilterMine: true, hasToken: false });
 // cách tính % trong report: ưu tiên Remaining/Completed work, hoặc theo trạng thái
 const percentModes = [
   { label: "Theo Remaining/Completed work", value: "work" },
@@ -91,6 +91,7 @@ const resetSettings = () => {
     larkEndRules: d.larkEndRules || [],
     percentMode: d.percentMode || "work",
     fullnameFallbackUser: d.fullnameFallbackUser !== false,
+    changeFilterMine: d.changeFilterMine !== false,
   };
   toast.add({ severity: "info", summary: "Đã áp mặc định", detail: "Bấm Lưu để ghi vào config", life: 3000 });
 };
@@ -120,6 +121,7 @@ const saveSettings = async () => {
         larkEndRules: settings.value.larkEndRules,
         percentMode: settings.value.percentMode,
         fullnameFallbackUser: settings.value.fullnameFallbackUser,
+        changeFilterMine: settings.value.changeFilterMine,
       }),
     });
     const j = await r.json().catch(() => ({}));
@@ -425,6 +427,20 @@ const isOutsideClicked = (event) => {
               work thì theo trạng thái.<br />
               Trạng thái: Closed/Resolved/Done = 100%, còn lại 0%.</small
             >
+          </div>
+          <div class="flex flex-column gap-2">
+            <label class="font-medium">Filter ngày thay đổi</label>
+            <span
+              class="flex align-items-center gap-2"
+              v-tooltip.bottom="'Bật: filter Ngày thay đổi trong report chỉ tính item mà chính bạn chuyển state trong ngày đó (đọc revisions TFS). Tắt: tính mọi thay đổi, bất kể ai.'"
+            >
+              <Checkbox
+                v-model="settings.changeFilterMine"
+                :binary="true" />
+              <small class="text-500 text-xs"
+                >Chỉ tính item do mình chuyển state</small
+              >
+            </span>
           </div>
           <div
             v-if="settings.hasToken"
