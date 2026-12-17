@@ -55,6 +55,10 @@ File report ghi vào `<cwd>/<yyyy>/<m>/<d>.md`.
 Định dạng report theo template trong `frontend/public/templetes/`:
 phần **chat** (báo cáo nhân sự: công việc hôm nay / ngày tiếp theo / vấn đề) và phần **lark** (bảng Task ID, Task Name, Task Link, Type).
 
+## Gửi report qua Rocket.Chat và cập nhật Lark Base
+
+Hướng dẫn từng bước: [docs/ketnoi-rocketchat-lark.md](docs/ketnoi-rocketchat-lark.md).
+
 ## CLI (tùy chọn)
 
 ```bash
