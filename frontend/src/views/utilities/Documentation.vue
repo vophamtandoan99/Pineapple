@@ -182,5 +182,98 @@
         cho phần xem trước — không cần refresh.
       </li>
     </ul>
+
+    <h5>6. Kết nối Rocket.Chat (nút "Gửi Rocket.Chat")</h5>
+    <ol class="line-height-3">
+      <li>
+        Trên web Rocket.Chat: avatar →
+        <span class="text-primary font-medium">Profile → Personal Access Tokens</span>
+        → nhập tên token → <i>Add</i>. Copy ngay
+        <span class="text-primary font-medium">Token</span> và
+        <span class="text-primary font-medium">User Id</span> (token chỉ hiện một
+        lần; chưa có mục này thì nhờ admin cấp quyền tạo PAT).
+      </li>
+      <li>
+        Mở phòng/DM muốn nhận report, copy phần cuối URL
+        (<code>/direct/&lt;ROOM_ID&gt;</code> hoặc <code>/channel/...</code>) làm
+        <span class="text-primary font-medium">Room ID</span>.
+      </li>
+      <li>
+        Cài đặt → mục <span class="text-primary font-medium">Rocket.Chat</span>:
+        nhập Server (không có dấu / cuối), User ID, Token, Room ID → Lưu. Token đã
+        lưu không hiện lại; để trống ô token = giữ token cũ.
+      </li>
+      <li>
+        Ở trang Report chọn item rồi bấm
+        <span class="text-primary font-medium">Gửi Rocket.Chat</span>. Chưa chọn
+        item nào: nút bị disabled. Chỉ có "Công việc" hoặc chỉ có "Công việc ngày
+        tiếp theo": hiện hộp xác nhận cảnh báo. Nút
+        <b>chỉ gửi phần Chat</b> (kể cả bản đã sửa tay), không gửi Lark/Full.
+      </li>
+    </ol>
+
+    <h5>7. Kết nối Lark Base (nút "Cập nhật Lark")</h5>
+    <p class="line-height-3">
+      Dùng custom app + đăng nhập OAuth một lần, nên thao tác trên Base chạy bằng
+      chính tài khoản của bạn (không cần bot, không cần chia sẻ Base cho app).
+    </p>
+    <ol class="line-height-3">
+      <li>
+        Mở <span class="text-primary font-medium">open.larksuite.com/app</span> →
+        <i>Create Custom App</i> → đặt tên. Vào
+        <span class="text-primary font-medium">Credentials &amp; Basic Info</span>
+        copy <span class="text-primary font-medium">App ID</span> (cli_...) và
+        <span class="text-primary font-medium">App Secret</span>.
+      </li>
+      <li>
+        <span class="text-primary font-medium">Security Settings → Redirect URLs</span>:
+        thêm <code>http://localhost:8765/api/lark/callback</code> (chạy local).
+        Chạy Docker cổng 7878 thì dùng
+        <code>http://localhost:7878/api/lark/callback</code> và đặt key
+        <code>lark_redirect_uri</code> tương ứng trong config.json. URL phải trùng
+        từng ký tự.
+      </li>
+      <li>
+        <span class="text-primary font-medium">Permissions &amp; Scopes</span> →
+        <i>Add permission scopes</i> → tab <b>User token scopes</b>, bật
+        <code>bitable:app</code>, <code>wiki:wiki:readonly</code>,
+        <code>offline_access</code> → Add Scopes.
+      </li>
+      <li>
+        <span class="text-primary font-medium">Version Management &amp; Release</span>
+        → <i>Create Version</i> → <i>Submit for release</i>. Cả 3 scope cần admin
+        duyệt: nhờ admin vào Lark Admin Console → Workplace → App Review. Khi
+        scope hiện <b>Enabled</b> là xong. (Lỗi <code>20027 Permissions required</code>
+        = scope chưa publish/duyệt.)
+      </li>
+      <li>
+        Cài đặt → mục <span class="text-primary font-medium">Lark Base</span>:
+        nhập App ID, App Secret, link bảng Base (phải có <code>?table=tbl...</code>)
+        → <b>Lưu</b> → bấm <b>Đăng nhập Lark</b> → <i>Authorize</i> ở tab Lark. Thấy
+        "Đã kết nối Lark" là xong. Refresh token tự làm mới; quá ~30 ngày không
+        dùng thì đăng nhập lại.
+      </li>
+      <li>
+        Bảng Base cần có các cột (khớp theo tên):
+        <code>Task</code> (URL), <code>Status</code>, <code>Type</code> (select),
+        <code>Start date</code>, <code>End date</code> (date), <code>OT</code>
+        (checkbox), <code>Note</code>, <code>Task ID</code>,
+        <code>Task Name</code> (text), <code>Task Link</code> (URL). Giá trị select
+        chưa có option trong Base thì chỉ cảnh báo và bỏ qua, không tự tạo option.
+      </li>
+      <li>
+        Ở trang Report chọn item, kiểm tra tab <b>Lark</b>, bấm
+        <span class="text-primary font-medium">Cập nhật Lark</span> → hộp xác nhận
+        "Thêm X dòng, cập nhật Y dòng, giữ nguyên Z dòng" → <i>Cập nhật</i> để ghi
+        thật. Khớp dòng theo <code>Task ID</code> + <code>Start date</code>; chưa
+        có thì thêm mới; cột OT và Note của dòng đã có không bị ghi đè.
+      </li>
+    </ol>
+    <p class="line-height-3 text-500">
+      Chi tiết đầy đủ và bảng xử lý sự cố:
+      <code>docs/ketnoi-rocketchat-lark.md</code> trong repo. App ID/Secret và
+      token nằm trong <code>backend/config.json</code> — không commit, không gửi
+      qua chat.
+    </p>
   </div>
 </template>
