@@ -11,6 +11,7 @@ import {
 import { FilterMatchMode } from "primevue/api";
 import { useRouter } from "vue-router";
 import { useToast } from "primevue/usetoast";
+import { useConfirm } from "primevue/useconfirm";
 import { useAuth } from "@/service/AuthService";
 import { useProject } from "@/service/ProjectService";
 import { apiFetch } from "@/service/ApiLoader";
@@ -19,6 +20,7 @@ import AppLoader from "@/components/AppLoader.vue";
 
 const router = useRouter();
 const toast = useToast();
+const confirm = useConfirm();
 const { user, fullname, sessionExpired } = useAuth();
 const { currentProject } = useProject();
 
@@ -798,6 +800,100 @@ function downloadReport() {
   toast.add({ severity: "success", summary: "Đã tải file", life: 1500 });
 }
 
+const rocketSending = ref(false);
+async function sendRocket(text) {
+  if (rocketSending.value) return;
+  rocketSending.value = true;
+  try {
+    const r = await fetch("/api/rocket-send", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || "Lỗi gửi Rocket.Chat");
+    toast.add({ severity: "success", summary: "Đã gửi Rocket.Chat", life: 2000 });
+  } catch (e) {
+    toast.add({ severity: "error", summary: "Lỗi", detail: e.message, life: 5000 });
+  } finally {
+    rocketSending.value = false;
+  }
+}
+
+// Cập nhật Lark Base: gửi bảng tab Lark (kể cả bản sửa tay). Chạy thử (dryRun)
+// trước để hiện confirm "thêm X, cập nhật Y", đồng ý mới ghi thật.
+const larkUpdating = ref(false);
+async function larkCall(text, dryRun) {
+  const r = await fetch("/api/lark-update", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text, dryRun }),
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || "Lỗi cập nhật Lark");
+  return j;
+}
+async function updateLark() {
+  if (larkUpdating.value || rocketDisabled.value) return;
+  larkUpdating.value = true;
+  try {
+    const text = reportOf(1);
+    const plan = await larkCall(text, true);
+    const warn = plan.warnings?.length ? `\n\nCảnh báo:\n- ${plan.warnings.join("\n- ")}` : "";
+    if (!plan.create && !plan.update) {
+      toast.add({ severity: "info", summary: "Lark đã khớp, không có gì để cập nhật", detail: warn.trim() || undefined, life: 4000 });
+      return;
+    }
+    confirm.require({
+      header: "Cập nhật Lark Base",
+      message: `Thêm ${plan.create} dòng, cập nhật ${plan.update} dòng, giữ nguyên ${plan.same} dòng.${warn}`,
+      icon: "pi pi-cloud-upload",
+      acceptLabel: "Cập nhật",
+      rejectLabel: "Hủy",
+      accept: async () => {
+        larkUpdating.value = true;
+        try {
+          const r = await larkCall(text, false);
+          toast.add({ severity: "success", summary: `Đã cập nhật Lark: +${r.create}, ~${r.update}`, life: 3000 });
+        } catch (e) {
+          toast.add({ severity: "error", summary: "Lỗi", detail: e.message, life: 6000 });
+        } finally {
+          larkUpdating.value = false;
+        }
+      },
+    });
+  } catch (e) {
+    toast.add({ severity: "error", summary: "Lỗi", detail: e.message, life: 6000 });
+  } finally {
+    larkUpdating.value = false;
+  }
+}
+
+// chỉ gửi phần Chat (kể cả bản sửa tay), không gửi Lark/Full.
+// Rỗng cả 2 nhóm: nút disabled. Thiếu 1 nhóm: confirm cảnh báo trước khi gửi.
+const rocketDisabled = computed(
+  () => !todayItems.value.length && !nextItems.value.length,
+);
+function sendPreviewRocket() {
+  const hasToday = todayItems.value.length > 0;
+  const hasNext = nextItems.value.length > 0;
+  if (!hasToday && !hasNext) return;
+  const text = reportOf(0);
+  if (hasToday && hasNext) {
+    sendRocket(text);
+    return;
+  }
+  const missing = hasToday ? "Công việc ngày tiếp theo" : "Công việc";
+  confirm.require({
+    header: "Báo cáo chưa đầy đủ",
+    message: `Phần "${missing}" đang trống. Vẫn gửi phần Chat lên Rocket.Chat?`,
+    icon: "pi pi-exclamation-triangle",
+    acceptLabel: "Vẫn gửi",
+    rejectLabel: "Hủy",
+    accept: () => sendRocket(text),
+  });
+}
+
 async function copyText(text) {
   try {
     await navigator.clipboard.writeText(text);
@@ -1201,12 +1297,30 @@ async function copyText(text) {
               class="flex-1 min-w-0"
             />
           </div>
-          <Button
-            label="Tạo report"
-            icon="pi pi-file"
-            @click="makeReport"
-            class="make-report-btn flex-none"
-          />
+          <div class="flex gap-2 flex-wrap">
+            <Button
+              label="Tạo report"
+              icon="pi pi-file"
+              @click="makeReport"
+              class="make-report-btn flex-none"
+            />
+            <Button
+              label="Gửi Rocket.Chat"
+              icon="pi pi-send"
+              class="p-button-outlined p-button-danger flex-none"
+              :loading="rocketSending"
+              :disabled="rocketDisabled"
+              @click="sendPreviewRocket"
+            />
+            <Button
+              label="Cập nhật Lark"
+              icon="pi pi-cloud-upload"
+              class="p-button-outlined p-button-info flex-none"
+              :loading="larkUpdating"
+              :disabled="rocketDisabled"
+              @click="updateLark"
+            />
+          </div>
         </div>
 
         <div class="relative">

@@ -13,6 +13,8 @@ import hashlib
 import http.server
 import json
 import os
+import re
+import secrets
 import sys
 import time
 import urllib.parse
@@ -104,6 +106,231 @@ def update_config(fields):
 def save_config_token(token):
     """Lưu/xóa PAT trong config.json khi login bằng token. token rỗng -> xóa."""
     update_config({"token": token})
+
+
+# --- Lark (Base) qua OAuth user_access_token: ghi bằng chính account của user ---
+LARK_OPEN = "https://open.larksuite.com/open-apis"
+LARK_ACCOUNTS = "https://accounts.larksuite.com/open-apis"
+LARK_SCOPES = "bitable:app wiki:wiki:readonly offline_access"
+_lark_state = {"state": ""}
+
+
+def lark_redirect_uri():
+    return CFG.get("lark_redirect_uri") or "http://localhost:8765/api/lark/callback"
+
+
+def lark_save_tokens(d):
+    """d: response /authen/v2/oauth/token. refresh_token xoay vòng, lưu cái mới."""
+    fields = {
+        "lark_access_token": d.get("access_token"),
+        "lark_access_exp": int(time.time()) + int(d.get("expires_in") or 7200) - 60,
+    }
+    if d.get("refresh_token"):
+        fields["lark_refresh_token"] = d["refresh_token"]
+    update_config(fields)
+    CFG.update({k: v for k, v in fields.items() if v is not None})
+
+
+def lark_token_request(payload):
+    r = requests.post(f"{LARK_OPEN}/authen/v2/oauth/token", json=payload, timeout=15)
+    try:
+        d = r.json()
+    except ValueError:
+        raise RuntimeError(f"Lark trả {r.status_code}")
+    if not d.get("access_token"):
+        raise RuntimeError(f"Lark: {d.get('error_description') or d.get('msg') or d.get('error') or r.status_code}")
+    return d
+
+
+def lark_access_token():
+    """access_token còn hạn; hết hạn thì refresh bằng refresh_token."""
+    if CFG.get("lark_access_token") and CFG.get("lark_access_exp", 0) > time.time():
+        return CFG["lark_access_token"]
+    rt = CFG.get("lark_refresh_token")
+    if not rt:
+        raise RuntimeError("Chưa đăng nhập Lark (Cài đặt → Đăng nhập Lark)")
+    d = lark_token_request({
+        "grant_type": "refresh_token", "client_id": CFG.get("lark_app_id", ""),
+        "client_secret": CFG.get("lark_app_secret", ""), "refresh_token": rt,
+    })
+    lark_save_tokens(d)
+    return d["access_token"]
+
+
+def lark_api(method, path, params=None, body=None):
+    tok = lark_access_token()
+    r = requests.request(method, f"{LARK_OPEN}{path}", params=params, json=body,
+                         headers={"Authorization": f"Bearer {tok}"}, timeout=20)
+    try:
+        d = r.json()
+    except ValueError:
+        raise RuntimeError(f"Lark trả {r.status_code}")
+    if d.get("code") != 0:
+        raise RuntimeError(f"Lark {d.get('code')}: {d.get('msg')}")
+    return d.get("data") or {}
+
+
+def lark_base_ids():
+    """(app_token, table_id) từ lark_base_url: hỗ trợ /wiki/<node> (đổi sang
+    obj_token qua wiki API, cache) và /base/<app_token>; table lấy từ ?table=."""
+    url = CFG.get("lark_base_url") or ""
+    mt = re.search(r"[?&]table=(\w+)", url)
+    if not mt:
+        raise RuntimeError("Lark Base URL thiếu ?table=...")
+    mb = re.search(r"/base/(\w+)", url)
+    if mb:
+        return mb.group(1), mt.group(1)
+    mw = re.search(r"/wiki/(\w+)", url)
+    if not mw:
+        raise RuntimeError("Lark Base URL phải dạng /wiki/<id> hoặc /base/<id>")
+    node = mw.group(1)
+    cached = CFG.get("lark_app_token_cache") or {}
+    if cached.get("node") == node:
+        return cached["token"], mt.group(1)
+    d = lark_api("GET", "/wiki/v2/spaces/get_node", params={"token": node})
+    n = d.get("node") or {}
+    if n.get("obj_type") != "bitable":
+        raise RuntimeError(f"Wiki node không phải Base (obj_type={n.get('obj_type')})")
+    update_config({"lark_app_token_cache": {"node": node, "token": n["obj_token"]}})
+    CFG["lark_app_token_cache"] = {"node": node, "token": n["obj_token"]}
+    return n["obj_token"], mt.group(1)
+
+
+# --- Lark: parse bảng markdown tab Lark -> upsert Base (tên cột md == tên field Base) ---
+LARK_TZ = datetime.timezone(datetime.timedelta(hours=7))  # Base lưu ngày 00:00 GMT+7
+
+
+def parse_lark_md(text):
+    """Bảng markdown tab Lark -> list dict {header: cell}. Cell dùng \\| để escape."""
+    rows = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line.startswith("|"):
+            continue
+        cells = [c.replace("\\|", "|").strip() for c in re.split(r"(?<!\\)\|", line)[1:-1]]
+        rows.append(cells)
+    if len(rows) < 2:
+        return []
+    head = rows[0]
+    return [dict(zip(head, r)) for r in rows[1:] if not all(re.fullmatch(r"-+", c or "-") for c in r)]
+
+
+def _date_ms(ymd):
+    try:
+        d = datetime.datetime.strptime(ymd, "%Y-%m-%d").replace(tzinfo=LARK_TZ)
+    except ValueError:
+        return None
+    return int(d.timestamp() * 1000)
+
+
+def _txt(v):
+    """Giá trị field Text của Base (list segment hoặc str) -> str."""
+    if isinstance(v, list):
+        return "".join(x.get("text", "") for x in v if isinstance(x, dict))
+    if isinstance(v, dict):
+        return v.get("text", "")
+    return v or ""
+
+
+def lark_plan(md_text):
+    """Đọc cấu trúc bảng + records hiện có, dựng danh sách create/update.
+    Trả (plan, warnings). plan: [{action, id, fields, record_id?, label}]."""
+    app, table = lark_base_ids()
+    base = f"/bitable/v1/apps/{app}/tables/{table}"
+    meta = lark_api("GET", f"{base}/fields", params={"page_size": 100}).get("items", [])
+    by_name = {f["field_name"]: f for f in meta}
+    options = {n: {o["name"] for o in (f.get("property") or {}).get("options", [])}
+               for n, f in by_name.items() if f.get("ui_type") == "SingleSelect"}
+    rows = parse_lark_md(md_text)
+    if not rows:
+        raise RuntimeError("Tab Lark không có dòng nào")
+    warnings = []
+    ids = [r.get("Task ID", "") for r in rows if r.get("Task ID")]
+    existing = {}
+    for i in range(0, len(ids), 20):
+        chunk = ids[i:i + 20]
+        d = lark_api("POST", f"{base}/records/search", params={"page_size": 200}, body={
+            "filter": {"conjunction": "or", "conditions": [
+                {"field_name": "Task ID", "operator": "is", "value": [x]} for x in chunk]},
+            "field_names": ["Task ID", "Status", "Start date", "End date", "Type", "Task", "Task Name", "Task Link"],
+        })
+        for rec in d.get("items", []):
+            existing.setdefault(_txt(rec["fields"].get("Task ID")), []).append(rec)
+
+    def pick(tid, start_ms):
+        recs = existing.get(tid, [])
+        for r in recs:
+            if r["fields"].get("Start date") == start_ms:
+                return r
+        open_rows = [r for r in recs if not r["fields"].get("End date")]
+        return max(open_rows, key=lambda r: r["fields"].get("Start date") or 0) if open_rows else None
+
+    plan = []
+    for r in rows:
+        tid = r.get("Task ID", "")
+        if not tid:
+            continue
+        f = {}
+        start = _date_ms(r.get("Start date", ""))
+        end = _date_ms(r.get("End date", ""))
+        if start:
+            f["Start date"] = start
+        if end:
+            f["End date"] = end
+        for col in ("Status", "Type"):
+            v = r.get(col, "")
+            if not v:
+                continue
+            if v in options.get(col, set()):
+                f[col] = v
+            else:
+                warnings.append(f"#{tid}: {col} \"{v}\" chưa có option trong Base — bỏ qua cột này")
+        link = r.get("Task Link", "")
+        title = r.get("Task Name", "")
+        f["Task ID"] = tid
+        f["Task Name"] = title
+        if link:
+            f["Task Link"] = {"link": link, "text": link}
+            f["Task"] = {"link": link, "text": f"{r.get('Type', '')} {tid}: {title}".strip()}
+        rec = pick(tid, start)
+        if rec:
+            cur = rec["fields"]
+            changed = {k: v for k, v in f.items() if _field_differs(k, v, cur.get(k))}
+            if changed:
+                plan.append({"action": "update", "id": tid, "record_id": rec["record_id"], "fields": changed})
+            else:
+                plan.append({"action": "same", "id": tid, "fields": {}})
+        else:
+            if r.get("Note"):
+                f["Note"] = r["Note"]
+            plan.append({"action": "create", "id": tid, "fields": f})
+    return plan, warnings, base
+
+
+def _field_differs(name, new, cur):
+    if name in ("Task ID", "Task Name"):
+        return _txt(cur) != new
+    if name == "Task":
+        return not isinstance(cur, dict) or cur.get("link") != new["link"] or cur.get("text") != new["text"]
+    if name == "Task Link":  # Base chuẩn hóa text của link -> chỉ so link
+        return not isinstance(cur, dict) or cur.get("link") != new["link"]
+    return cur != new
+
+
+def lark_apply(plan, base):
+    creates = [p for p in plan if p["action"] == "create"]
+    updates = [{"record_id": p["record_id"], "fields": p["fields"]} for p in plan if p["action"] == "update"]
+    for i in range(0, len(creates), 500):
+        chunk = creates[i:i + 500]
+        d = lark_api("POST", f"{base}/records/batch_create", body={"records": [{"fields": p["fields"]} for p in chunk]})
+        # End date của Base bật auto_fill: dòng tạo qua API không có ngày kết thúc
+        # bị tự điền giờ tạo -> xóa lại (null) cho các dòng này.
+        blank = [{"record_id": rec["record_id"], "fields": {"End date": None}}
+                 for p, rec in zip(chunk, d.get("records", [])) if "End date" not in p["fields"]]
+        if blank:
+            lark_api("POST", f"{base}/records/batch_update", body={"records": blank})
+    for i in range(0, len(updates), 500):
+        lark_api("POST", f"{base}/records/batch_update", body={"records": updates[i:i + 500]})
 
 
 # --- session: token mã hóa trong cookie (stateless, dùng được trên serverless) ---
@@ -1000,7 +1227,60 @@ class Handler(http.server.BaseHTTPRequestHandler):
         n = int(self.headers.get("Content-Length") or 0)
         return json.loads(self.rfile.read(n) or b"{}")
 
+    def _lark_get(self, gp):
+        creds = self._session()
+        if not creds:
+            self._send({"error": "Chưa đăng nhập"}, 401)
+            return
+        q = urllib.parse.parse_qs(gp.query)
+        try:
+            if gp.path == "/api/lark/login":
+                if not (CFG.get("lark_app_id") and CFG.get("lark_app_secret")):
+                    self._send({"error": "Chưa cấu hình Lark App ID/Secret (Cài đặt)"}, 400)
+                    return
+                _lark_state["state"] = secrets.token_urlsafe(16)
+                url = f"{LARK_ACCOUNTS}/authen/v1/authorize?" + urllib.parse.urlencode({
+                    "client_id": CFG["lark_app_id"], "redirect_uri": lark_redirect_uri(),
+                    "scope": LARK_SCOPES, "state": _lark_state["state"],
+                })
+                self.send_response(302)
+                self.send_header("Location", url)
+                self.end_headers()
+            elif gp.path == "/api/lark/callback":
+                if not _lark_state["state"] or (q.get("state") or [""])[0] != _lark_state["state"]:
+                    self._send("<p>State không khớp — thử đăng nhập Lark lại.</p>", 400, ctype="text/html; charset=utf-8")
+                    return
+                _lark_state["state"] = ""
+                code = (q.get("code") or [""])[0]
+                if not code:
+                    err = (q.get("error_description") or q.get("error") or ["không có code"])[0]
+                    self._send(f"<p>Lark từ chối: {urllib.parse.quote(err)}</p>", 400, ctype="text/html; charset=utf-8")
+                    return
+                d = lark_token_request({
+                    "grant_type": "authorization_code", "client_id": CFG["lark_app_id"],
+                    "client_secret": CFG["lark_app_secret"], "code": code,
+                    "redirect_uri": lark_redirect_uri(),
+                })
+                lark_save_tokens(d)
+                self._send("<meta charset=utf-8><body style='font-family:sans-serif'><h3>Đã kết nối Lark ✔</h3><p>Đóng tab này và quay lại Pineapple.</p><script>setTimeout(()=>window.close(),1500)</script>", ctype="text/html; charset=utf-8")
+            elif gp.path == "/api/lark/status":
+                self._send({"connected": bool(CFG.get("lark_refresh_token"))})
+            elif gp.path == "/api/lark/fields":
+                app, table = lark_base_ids()
+                f = lark_api("GET", f"/bitable/v1/apps/{app}/tables/{table}/fields", params={"page_size": 100})
+                rec = lark_api("GET", f"/bitable/v1/apps/{app}/tables/{table}/records", params={"page_size": 3})
+                self._send({"fields": [{"name": x.get("field_name"), "type": x.get("type"), "ui_type": x.get("ui_type"), "property": x.get("property")} for x in f.get("items", [])],
+                            "sample": [r.get("fields") for r in rec.get("items", [])], "total": rec.get("total")})
+            else:
+                self._send({"error": "not found"}, 404)
+        except RuntimeError as e:
+            self._send({"error": str(e)}, 502)
+
     def do_GET(self):
+        gp = urllib.parse.urlparse(self.path)
+        if gp.path.startswith("/api/lark/"):
+            self._lark_get(gp)
+            return
         if self.path == "/api/me":
             creds = self._session()
             if not creds:
@@ -1062,6 +1342,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 "changeFilterMine": bool(CFG.get("change_filter_mine", True)),
                 # PAT không trả về client — chỉ báo có/không
                 "hasToken": bool((CFG.get("token") or "").strip()),
+                # Rocket.Chat: token là secret — chỉ báo có/không
+                "rocketServer": CFG.get("rocket_server", ""),
+                "rocketUserId": CFG.get("rocket_user_id", ""),
+                "rocketRoomId": CFG.get("rocket_room_id", ""),
+                "hasRocket": bool((CFG.get("rocket_token") or "").strip()),
+                # Lark: secret/token không trả về client
+                "larkAppId": CFG.get("lark_app_id", ""),
+                "larkBaseUrl": CFG.get("lark_base_url", ""),
+                "hasLarkSecret": bool((CFG.get("lark_app_secret") or "").strip()),
+                "larkConnected": bool(CFG.get("lark_refresh_token")),
                 # trạng thái mặc định từ default.json — cho nút Reset
                 "defaults": default_settings(),
             })
@@ -1406,11 +1696,31 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 "fullname_fallback_user": fallback_user,
                 "change_filter_mine": change_filter_mine,
             }
+            # Rocket.Chat: server/userId/roomId lưu thẳng; token None = giữ, "" = xóa
+            rs = (body.get("rocketServer") or "").strip().rstrip("/")
+            if rs and not rs.startswith(("http://", "https://")):
+                self._send({"error": "Server Rocket.Chat phải bắt đầu bằng http:// hoặc https://"}, 400)
+                return
+            fields["rocket_server"] = rs or None
+            fields["rocket_user_id"] = (body.get("rocketUserId") or "").strip() or None
+            fields["rocket_room_id"] = (body.get("rocketRoomId") or "").strip() or None
+            rt = body.get("rocketToken")
+            if rt is not None:
+                fields["rocket_token"] = str(rt).strip() or None
+            # Lark: appId/baseUrl lưu thẳng; secret None = giữ, "" = xóa
+            fields["lark_app_id"] = (body.get("larkAppId") or "").strip() or None
+            fields["lark_base_url"] = (body.get("larkBaseUrl") or "").strip() or None
+            ls = body.get("larkAppSecret")
+            if ls is not None:
+                fields["lark_app_secret"] = str(ls).strip() or None
             if not update_config(fields):
                 self._send({"error": "Không ghi được file config"}, 500)
                 return
+            for k in [k for k, v in fields.items() if v is None]:
+                CFG.pop(k, None)
             CFG.update({k: v for k, v in fields.items() if v is not None})
-            self._send({"ok": True, **{k: v for k, v in fields.items() if v is not None}})
+            # không echo token (secret) về client
+            self._send({"ok": True, **{k: v for k, v in fields.items() if v is not None and k not in ("rocket_token", "lark_app_secret")}})
         elif parsed.path == "/api/ui-settings":
             # Không yêu cầu đăng nhập (xem lý do ở GET /api/ui-settings)
             body = self._body()
@@ -1466,6 +1776,61 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if creds.get("remember"):
                 cookie += f"; Max-Age={SESSION_TTL_REMEMBER}"
             self._send({"ok": True, "collection": collection, "project": project}, set_cookie=cookie)
+        elif parsed.path == "/api/lark-update":
+            creds = self._session()
+            if not creds:
+                self._send({"error": "Chưa đăng nhập"}, 401)
+                return
+            body = self._body()
+            text = body.get("text") if isinstance(body, dict) else None
+            if not isinstance(text, str) or not text.strip():
+                self._send({"error": "Nội dung Lark rỗng"}, 400)
+                return
+            try:
+                plan, warnings, base = lark_plan(text)
+                counts = {a: sum(1 for p in plan if p["action"] == a) for a in ("create", "update", "same")}
+                if not body.get("dryRun"):
+                    lark_apply(plan, base)
+                self._send({"ok": True, "dryRun": bool(body.get("dryRun")), **counts, "warnings": warnings})
+            except RuntimeError as e:
+                self._send({"error": str(e)}, 502)
+            except requests.RequestException as e:
+                self._send({"error": f"Không gọi được Lark: {type(e).__name__}"}, 502)
+        elif parsed.path == "/api/rocket-send":
+            creds = self._session()
+            if not creds:
+                self._send({"error": "Chưa đăng nhập"}, 401)
+                return
+            server = (CFG.get("rocket_server") or "").strip().rstrip("/")
+            uid = (CFG.get("rocket_user_id") or "").strip()
+            tok = (CFG.get("rocket_token") or "").strip()
+            room = (CFG.get("rocket_room_id") or "").strip()
+            if not (server and uid and tok and room):
+                self._send({"error": "Chưa cấu hình Rocket.Chat (Cài đặt)"}, 400)
+                return
+            body = self._body()
+            text = body.get("text") if isinstance(body, dict) else None
+            if not isinstance(text, str) or not text.strip():
+                self._send({"error": "Nội dung rỗng"}, 400)
+                return
+            try:
+                r = requests.post(
+                    f"{server}/api/v1/chat.postMessage",
+                    json={"roomId": room, "text": text},
+                    headers={"X-User-Id": uid, "X-Auth-Token": tok},
+                    timeout=15,
+                )
+            except requests.RequestException as e:
+                self._send({"error": f"Không gọi được Rocket.Chat: {type(e).__name__}"}, 502)
+                return
+            try:
+                ok = r.ok and r.json().get("success", True)
+            except ValueError:
+                ok = r.ok
+            if not ok:
+                self._send({"error": f"Rocket.Chat trả {r.status_code}: {r.text[:200]}"}, 502)
+                return
+            self._send({"ok": True})
         elif parsed.path == "/api/report":
             creds = self._session()
             if not creds:

@@ -29,7 +29,7 @@ const settingsLoading = ref(false);
 const settingsSaving = ref(false);
 // trạng thái mặc định từ default.json (backend kèm theo GET /api/settings)
 const settingsDefaults = ref(null);
-const settings = ref({ server: "", org: "", fullname: "", larkRules: [], larkEndRules: [], percentMode: "work", fullnameFallbackUser: true, changeFilterMine: true, hasToken: false });
+const settings = ref({ server: "", org: "", fullname: "", larkRules: [], larkEndRules: [], percentMode: "work", fullnameFallbackUser: true, changeFilterMine: true, hasToken: false, hasRocket: false, rocketServer: "", rocketUserId: "", rocketRoomId: "", rocketToken: null, larkAppId: "", larkAppSecret: null, larkBaseUrl: "", hasLarkSecret: false, larkConnected: false });
 // cách tính % trong report: ưu tiên Remaining/Completed work, hoặc theo trạng thái
 const percentModes = [
   { label: "Theo Remaining/Completed work", value: "work" },
@@ -44,7 +44,7 @@ const openSettings = async () => {
     const r = await fetch("/api/settings");
     const j = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(j.error || "Lỗi tải cấu hình");
-    settings.value = j;
+    settings.value = { ...j, rocketToken: null, larkAppSecret: null };
     settingsDefaults.value = j.defaults || null;
     // Tên hiển thị: điền sẵn theo display name thật từ TFS (session hiện tại),
     // thiếu thì giữ giá trị config cũ
@@ -96,6 +96,18 @@ const resetSettings = () => {
   toast.add({ severity: "info", summary: "Đã áp mặc định", detail: "Bấm Lưu để ghi vào config", life: 3000 });
 };
 
+// mở tab OAuth Lark; cần lưu cấu hình trước (App ID/Secret nằm ở backend)
+const loginLark = () => {
+  if (!settings.value.larkAppId || !(settings.value.hasLarkSecret || settings.value.larkAppSecret)) {
+    toast.add({ severity: "warn", summary: "Thiếu cấu hình", detail: "Nhập App ID + Secret, bấm Lưu rồi đăng nhập Lark", life: 5000 });
+    return;
+  }
+  if (settings.value.larkAppSecret || settings.value.larkAppId) {
+    toast.add({ severity: "info", summary: "Nhớ bấm Lưu trước khi đăng nhập Lark nếu vừa sửa", life: 3000 });
+  }
+  window.open("/api/lark/login", "_blank");
+};
+
 const saveSettings = async () => {
   if (settingsSaving.value) return;
   const bad = ruleConflict(settings.value.larkRules || [], settings.value.larkEndRules || []);
@@ -122,6 +134,15 @@ const saveSettings = async () => {
         percentMode: settings.value.percentMode,
         fullnameFallbackUser: settings.value.fullnameFallbackUser,
         changeFilterMine: settings.value.changeFilterMine,
+        rocketServer: settings.value.rocketServer,
+        rocketUserId: settings.value.rocketUserId,
+        rocketRoomId: settings.value.rocketRoomId,
+        // null = giữ token cũ, "" = xóa
+        rocketToken: settings.value.rocketToken,
+        larkAppId: settings.value.larkAppId,
+        larkBaseUrl: settings.value.larkBaseUrl,
+        // null = giữ secret cũ, "" = xóa
+        larkAppSecret: settings.value.larkAppSecret,
       }),
     });
     const j = await r.json().catch(() => ({}));
@@ -464,6 +485,52 @@ const isOutsideClicked = (event) => {
               v-model="settings.larkEndRules"
               :witypes="witypes"
               hint="End date trong bảng Lark = ngày item vào trạng thái khớp loại trong danh sách. Danh sách rỗng = để trống." />
+          </div>
+        </div>
+        <!-- Rocket.Chat + Lark Base nằm ngang hàng, chiếm cả hàng dưới -->
+        <div
+          style="
+            grid-column: 1 / -1;
+            display: grid;
+            grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+            gap: 1.5rem;
+          "
+        >
+          <div class="flex flex-column gap-2">
+            <label class="font-medium">Rocket.Chat</label>
+            <InputText v-model="settings.rocketServer" placeholder="Server: https://rc.example.com" class="w-full" />
+            <InputText v-model="settings.rocketUserId" placeholder="User ID" class="w-full" />
+            <InputText
+              v-model="settings.rocketToken"
+              type="password"
+              :placeholder="settings.hasRocket ? 'Token đã lưu — nhập token mới để thay, để trống giữ nguyên' : 'Personal Access Token'"
+              class="w-full" />
+            <InputText v-model="settings.rocketRoomId" placeholder="Room ID (phần cuối link /direct/... hoặc /channel/...)" class="w-full" />
+            <small class="text-500 text-xs"
+              >Dùng cho nút "Gửi Rocket.Chat" khi tạo report.
+              <a v-if="settings.hasRocket" href="#" @click.prevent="settings.rocketToken = ''">Xóa token đã lưu</a></small
+            >
+          </div>
+          <div class="flex flex-column gap-2">
+            <label class="font-medium">Lark Base</label>
+            <InputText v-model="settings.larkAppId" placeholder="App ID (cli_...)" class="w-full" />
+            <InputText
+              v-model="settings.larkAppSecret"
+              type="password"
+              :placeholder="settings.hasLarkSecret ? 'App Secret đã lưu — nhập mới để thay, để trống giữ nguyên' : 'App Secret'"
+              class="w-full" />
+            <InputText v-model="settings.larkBaseUrl" placeholder="Link bảng Lark Base (…/wiki/…?table=…)" class="w-full" />
+            <div class="flex align-items-center gap-2">
+              <Button
+                :label="settings.larkConnected ? 'Đăng nhập lại Lark' : 'Đăng nhập Lark'"
+                icon="pi pi-external-link"
+                class="p-button-outlined p-button-sm"
+                @click="loginLark" />
+              <small v-if="settings.larkConnected" class="text-green-500 text-xs">Đã kết nối</small>
+            </div>
+            <small class="text-500 text-xs"
+              >Cập nhật report lên Lark Base bằng chính tài khoản của bạn (OAuth). Bấm Lưu, rồi Đăng nhập Lark.</small
+            >
           </div>
         </div>
       </div>
